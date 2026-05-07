@@ -38,7 +38,15 @@ def _build_merge_map(ws) -> dict[tuple[int, int], tuple[int, int, int, int]]:
 def _cell_value_str(value: Any) -> str:
     if value is None:
         return ""
-    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    # _x000D_ is a carriage-return artifact openpyxl emits for Excel line breaks
+    return (
+        str(value)
+        .replace("_x000D_", " ")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .strip()
+    )
 
 
 # Maximum rows per HTML chunk sent to the model.  Keeps token usage well
@@ -46,9 +54,20 @@ def _cell_value_str(value: Any) -> str:
 CHUNK_SIZE = 200
 
 
-def _rows_to_html(rows: list, merge_map: dict, max_col: int) -> str:
-    """Render a list of openpyxl row tuples into a complete HTML table string."""
+def _rows_to_html(rows: list, merge_map: dict, max_col: int, text_only: bool = False) -> str:
+    """
+    Render a list of openpyxl row tuples into a compact HTML table string.
+
+    Args:
+        rows:       List of openpyxl row tuples from ws.iter_rows().
+        merge_map:  Result of _build_merge_map().
+        max_col:    ws.max_column -- used to detect full-width merged rows.
+        text_only:  When True, skip rows that contain more than 2 visible cells
+                    (i.e. pricing grid rows).  Used for AI_NON_TABLE sheets to
+                    drastically reduce HTML size sent to the model.
+    """
     lines: list[str] = ["<table>"]
+    last_row_html: str = ""  # used to deduplicate consecutive identical rows
 
     for row in rows:
         row_cells = list(row)
@@ -72,7 +91,7 @@ def _rows_to_html(rows: list, merge_map: dict, max_col: int) -> str:
             and merge_info[3] == max_col
         )
 
-        lines.append("<tr>")
+        cell_parts: list[str] = []
         for cell in row_cells:
             r, c = cell.row, cell.column
             coord = (r, c)
@@ -113,15 +132,32 @@ def _rows_to_html(rows: list, merge_map: dict, max_col: int) -> str:
             if is_full_width_merge and value:
                 content = f"<p>{content}</p>"
 
-            lines.append(f"<td{attrs}>{content}</td>")
+            cell_parts.append(f"<td{attrs}>{content}</td>")
 
-        lines.append("</tr>")
+        # Trim trailing empty <td></td> cells -- big win on wide sparse pricing sheets
+        while cell_parts and cell_parts[-1] == "<td></td>":
+            cell_parts.pop()
+
+        if not cell_parts:
+            continue
+
+        # text_only mode: skip rows with more than 2 visible cells (pricing grids)
+        if text_only and len(cell_parts) > 2:
+            continue
+
+        row_html = "<tr>" + "".join(cell_parts) + "</tr>"
+
+        # Skip consecutive identical rows (e.g. repeated column-header rows per product group)
+        if row_html == last_row_html:
+            continue
+        last_row_html = row_html
+        lines.append(row_html)
 
     lines.append("</table>")
-    return "".join(lines)  # compact: no newlines or indentation
+    return "".join(lines)
 
 
-def sheet_to_html_chunks(ws, chunk_size: int = CHUNK_SIZE) -> list[str]:
+def sheet_to_html_chunks(ws, chunk_size: int = CHUNK_SIZE, text_only: bool = False) -> list[str]:
     """Split a worksheet into HTML table chunks of at most chunk_size rows each."""
     merge_map = _build_merge_map(ws)
     max_col = ws.max_column or 1
@@ -129,23 +165,39 @@ def sheet_to_html_chunks(ws, chunk_size: int = CHUNK_SIZE) -> list[str]:
     chunks: list[str] = []
     for i in range(0, len(all_rows), chunk_size):
         chunk = all_rows[i : i + chunk_size]
-        chunks.append(_rows_to_html(chunk, merge_map, max_col))
+        chunks.append(_rows_to_html(chunk, merge_map, max_col, text_only=text_only))
     return chunks or ["<table></table>"]
 
 
-def workbook_to_html(path: Path) -> dict[str, list[str]]:
+def workbook_to_html(
+    path: Path,
+    text_only_sheets: set[str] | None = None,
+    skip_sheets: set[str] | None = None,
+) -> dict[str, list[str]]:
     """
     Open an Excel workbook and return a dict mapping each sheet name to a list
-    of HTML chunk strings (one per CHUNK_SIZE rows).  Multiple chunks are used
-    for large sheets to stay within model token limits.
+    of HTML chunk strings (one per CHUNK_SIZE rows).
+
+    Args:
+        path:             Path to the .xlsx file.
+        text_only_sheets: Set of sheet names to extract in text-only mode
+                          (grid rows with >2 cells are dropped).  Pass the
+                          set of AI_NON_TABLE sheet names from main.py.
+        skip_sheets:      Set of sheet names to skip entirely (e.g. LOCAL_TABLE
+                          sheets that are converted directly from Excel to JSON).
     """
+    text_only_sheets = text_only_sheets or set()
+    skip_sheets = skip_sheets or set()
     # read_only=False is required to access ws.merged_cells
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
         wb = load_workbook(path, data_only=True, read_only=False)
-    result: dict[str, str] = {}
+    result: dict[str, list[str]] = {}
     for sheet_name in wb.sheetnames:
+        if sheet_name in skip_sheets:
+            continue
         ws = wb[sheet_name]
-        result[sheet_name] = sheet_to_html_chunks(ws)
+        text_only = sheet_name in text_only_sheets
+        result[sheet_name] = sheet_to_html_chunks(ws, text_only=text_only)
     wb.close()
     return result
