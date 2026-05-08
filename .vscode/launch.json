@@ -9,6 +9,14 @@
       "cwd": "${workspaceFolder}",
       "envFile": "${workspaceFolder}/.env",
       "console": "integratedTerminal"
+    },
+    {
+      "name": "Download Fortinet Manuals",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/agent/download_manuals.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
     }
   ]
 }

@@ -3,3 +3,6 @@ azure-ai-inference>=1.0
 azure-identity>=1.17
 python-dotenv>=1.0
 truststore>=0.10
+# Required for the Fortinet hardware manual downloader (--download-manuals / download_manuals.py)
+# After installing, run once: playwright install chromium
+playwright>=1.40

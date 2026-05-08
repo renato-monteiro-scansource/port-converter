@@ -19,12 +19,21 @@ def _build_ssl_context() -> ssl.SSLContext:
     On macOS this uses SecureTransport (via truststore) which handles
     SSL-inspecting corporate proxies without certificate errors.
     Falls back through Keychain export → certifi → default.
+    Applies OP_IGNORE_UNEXPECTED_EOF (Python 3.11+) to handle TLS 1.3
+    connections dropped by corporate SSL-inspection proxies.
     """
+    _ignore_eof = getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+
+    def _harden(ctx: ssl.SSLContext) -> ssl.SSLContext:
+        if _ignore_eof:
+            ctx.options |= _ignore_eof
+        return ctx
+
     # 1. truststore — native macOS SecureTransport (best for corporate proxies)
     try:
         import truststore
         ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        return ctx
+        return _harden(ctx)
     except Exception:
         pass
 
@@ -53,18 +62,18 @@ def _build_ssl_context() -> ssl.SSLContext:
                 tmp = f.name
             ctx = ssl.create_default_context(cafile=tmp)
             os.unlink(tmp)
-            return ctx
+            return _harden(ctx)
         except Exception:
             pass
 
     # 3. certifi bundle
     try:
         import certifi
-        return ssl.create_default_context(cafile=certifi.where())
+        return _harden(ssl.create_default_context(cafile=certifi.where()))
     except ImportError:
         pass
 
-    return ssl.create_default_context()
+    return _harden(ssl.create_default_context())
 
 
 _SSL_CONTEXT = _build_ssl_context()

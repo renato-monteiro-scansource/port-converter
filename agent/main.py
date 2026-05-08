@@ -6,6 +6,7 @@ Markdown via Azure AI Foundry, and writes output files to output/.
 
 Usage:
     python agent/main.py
+    python agent/main.py --download-manuals   # download Fortinet hardware PDFs instead
 
 Environment variables (see .env.example):
     AZURE_AI_FOUNDRY_ENDPOINT   — Foundry project models endpoint
@@ -15,6 +16,7 @@ Environment variables (see .env.example):
 
 from __future__ import annotations
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -41,6 +43,22 @@ HTML_DEBUG_DIR = ROOT / "output" / "html"
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="port-converter agent")
+    parser.add_argument(
+        "--download-manuals",
+        action="store_true",
+        help="Download all Fortinet hardware PDF manuals instead of converting xlsx files",
+    )
+    args = parser.parse_args()
+
+    if args.download_manuals:
+        from fortinet_manual_downloader import download_all_manuals  # lazy import
+        print("Fortinet Hardware Manual Downloader")
+        print(f"  Output : {OUTPUT_DIR / 'pdfs' / 'fortinet-manuals'}")
+        print()
+        download_all_manuals(OUTPUT_DIR)
+        return
+
     xlsx_files = sorted(SOURCE_DIR.glob("*.xlsx"))
     if not xlsx_files:
         print(f"No .xlsx files found in {SOURCE_DIR}")
